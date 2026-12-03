@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+mod vmlinux;
 
 use aya_ebpf::{macros::lsm, programs::LsmContext};
 use aya_log_ebpf::info;
