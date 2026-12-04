@@ -2,7 +2,7 @@
 #![no_main]
 
 //! keyguard kernel side, BPF LSM programs that guard key files.
-//! Struct field offsets are filled in by the agent at start so one binary runs on many kernels.
+//! Struct field offsets are filled in by userspace at start so one binary runs on many kernels.
 
 use aya_ebpf::{
     helpers::{
@@ -15,7 +15,7 @@ use aya_ebpf::{
 };
 use keyguard_common::*;
 
-// Field offsets, written by the agent from the running kernel's BTF.
+// Field offsets, written by userspace from the running kernel's BTF.
 #[unsafe(no_mangle)]
 static OFF_FILE_INODE: u64 = 0;
 #[unsafe(no_mangle)]
@@ -45,11 +45,11 @@ static ALLOW: HashMap<AllowKey, u8> = HashMap::with_max_entries(4096, 0);
 #[map]
 static GUARDED: LruHashMap<u32, u32> = LruHashMap::with_max_entries(4096, 0);
 
-/// Mode and the agent's own process id.
+/// Mode and the userspace program's own process id.
 #[map]
 static CONFIG: Array<u32> = Array::with_max_entries(CFG_LEN, 0);
 
-/// Every decision goes to the agent through here.
+/// Every decision goes to userspace through here.
 #[map]
 static EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 
@@ -263,7 +263,7 @@ fn try_ptrace(ctx: &LsmContext) -> Result<i32, i32> {
         return Ok(0);
     };
     let me = current_tgid();
-    if me == child_tgid || me == config(CFG_AGENT_TGID) {
+    if me == child_tgid || me == config(CFG_USERSPACE_TGID) {
         return Ok(0);
     }
     let verdict = decide(false);
@@ -278,7 +278,7 @@ fn try_ptrace(ctx: &LsmContext) -> Result<i32, i32> {
 }
 
 // Hook 3, new BPF programs, alert only
-// Newer kernels pass one more argument to this hook, so the agent loads the matching copy.
+// Newer kernels pass one more argument to this hook, so userspace loads the matching copy.
 
 #[lsm(hook = "bpf")]
 pub fn bpf_v3(ctx: LsmContext) -> i32 {
@@ -293,7 +293,7 @@ pub fn bpf_v4(ctx: LsmContext) -> i32 {
 #[inline(always)]
 fn bpf_alert(ctx: &LsmContext, prev: i32) -> i32 {
     let cmd: i32 = ctx.arg(0);
-    if cmd == BPF_PROG_LOAD && current_tgid() != config(CFG_AGENT_TGID) {
+    if cmd == BPF_PROG_LOAD && current_tgid() != config(CFG_USERSPACE_TGID) {
         emit(EV_BPF_LOAD, VERDICT_ALERT, 0, 0, current_exe());
     }
     pass_on(prev)

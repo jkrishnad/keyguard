@@ -63,6 +63,28 @@ pub fn kernel_dev(st_dev: u64) -> u64 {
     (major << 20) | minor
 }
 
+/// A program file plus when its content or metadata last changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub id: FileId,
+    pub ctime: i64,
+    pub ctime_nsec: i64,
+}
+
+/// Stamp of a path, so an in place overwrite is caught even when the inode stays the same.
+pub fn stamp(path: &Path) -> Result<Stamp> {
+    let meta =
+        std::fs::metadata(path).with_context(|| format!("cannot stat {}", path.display()))?;
+    Ok(Stamp {
+        id: FileId {
+            dev: kernel_dev(meta.dev()),
+            ino: meta.ino(),
+        },
+        ctime: meta.ctime(),
+        ctime_nsec: meta.ctime_nsec(),
+    })
+}
+
 /// Device and inode of a path, following symlinks to the real file the kernel sees.
 pub fn file_id(path: &Path) -> Result<FileId> {
     let meta =

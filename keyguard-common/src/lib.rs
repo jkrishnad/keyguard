@@ -1,6 +1,6 @@
 #![no_std]
 
-//! Types shared by the kernel program and the agent, repr C so both sides agree on the layout.
+//! Types shared by the kernel program and userspace, repr C so both sides agree on the layout.
 
 /// A file as the kernel sees it, dev uses the kernel encoding of major and minor.
 #[repr(C)]
@@ -37,7 +37,7 @@ pub const ALLOW_PARENT: u32 = 1;
 
 /// Slots in the CONFIG array.
 pub const CFG_MODE: u32 = 0;
-pub const CFG_AGENT_TGID: u32 = 1;
+pub const CFG_USERSPACE_TGID: u32 = 1;
 pub const CFG_LEN: u32 = 2;
 
 pub const MODE_AUDIT: u32 = 0;
@@ -55,7 +55,7 @@ pub const VERDICT_DENY: u32 = 2;
 /// Alert only, keyguard never blocks this kind.
 pub const VERDICT_ALERT: u32 = 3;
 
-/// One decision, sent from the kernel to the agent.
+/// One decision, sent from the kernel to userspace.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Event {

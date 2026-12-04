@@ -1,4 +1,4 @@
-//! keyguard agent, loads the guard, fills its maps from the policy and prints every decision.
+//! keyguard userspace, loads the guard, fills its maps from the policy and prints every decision.
 
 mod btf;
 mod policy;
@@ -22,7 +22,7 @@ use tokio::{io::unix::AsyncFd, signal, time};
 
 use crate::{
     btf::{Btf, Offsets},
-    policy::{Mode, Policy, file_id},
+    policy::{Mode, Policy, Stamp, file_id, stamp},
 };
 
 /// Guard key files so only the programs you name can open them.
@@ -62,6 +62,22 @@ enum Cmd {
 struct Resolved {
     keys: StdMap<FileId, KeyInfo>,
     allow: HashSet<AllowKey>,
+    /// Every allowed program and parent path with the file and change time we trusted.
+    programs: StdMap<PathBuf, Stamp>,
+}
+
+impl Resolved {
+    /// Allowed programs whose file on disk is no longer the one we trusted.
+    fn changed_programs(&self, now: &Resolved) -> Vec<PathBuf> {
+        let mut changed: Vec<PathBuf> = self
+            .programs
+            .iter()
+            .filter(|(path, st)| now.programs.get(*path) != Some(*st))
+            .map(|(path, _)| path.clone())
+            .collect();
+        changed.sort();
+        changed
+    }
 }
 
 /// Resolve every path in the policy, returning problems separately so they print once.
@@ -83,13 +99,14 @@ fn resolve(policy: &Policy) -> (Resolved, Vec<String>) {
         }
         for (kind, list) in [(ALLOW_EXE, &spec.allow), (ALLOW_PARENT, &spec.parents)] {
             for p in list {
-                match file_id(p) {
-                    Ok(file) => {
+                match stamp(p) {
+                    Ok(st) => {
                         r.allow.insert(AllowKey {
                             key_index: index,
                             kind,
-                            file,
+                            file: st.id,
                         });
+                        r.programs.insert(p.clone(), st);
                     }
                     Err(e) => {
                         problems.push(format!("allowed program {} skipped, {e:#}", p.display()))
@@ -109,14 +126,9 @@ struct Maps {
 }
 
 impl Maps {
-    /// Bring the kernel maps in line with what is on disk now.
+    /// Bring both kernel maps in line with what is on disk now, used at start and on reload.
     fn apply(&mut self, old: &Resolved, new: &Resolved) -> Result<()> {
-        for id in old.keys.keys().filter(|k| !new.keys.contains_key(*k)) {
-            let _ = self.protected.remove(id);
-        }
-        for (id, info) in &new.keys {
-            self.protected.insert(id, info, 0)?;
-        }
+        self.apply_keys(old, new)?;
         for k in old.allow.difference(&new.allow) {
             let _ = self.allow.remove(k);
         }
@@ -124,6 +136,31 @@ impl Maps {
             self.allow.insert(k, 1, 0)?;
         }
         Ok(())
+    }
+
+    /// Follow replaced key files without touching the allowlist.
+    fn apply_keys(&mut self, old: &Resolved, new: &Resolved) -> Result<()> {
+        for id in old.keys.keys().filter(|k| !new.keys.contains_key(*k)) {
+            let _ = self.protected.remove(id);
+        }
+        for (id, info) in &new.keys {
+            self.protected.insert(id, info, 0)?;
+        }
+        Ok(())
+    }
+
+    /// Stop trusting a program file, every allow rule that points at it is removed.
+    fn revoke(&mut self, current: &mut Resolved, file: FileId) {
+        let gone: Vec<AllowKey> = current
+            .allow
+            .iter()
+            .filter(|a| a.file == file)
+            .copied()
+            .collect();
+        for a in gone {
+            let _ = self.allow.remove(&a);
+            current.allow.remove(&a);
+        }
     }
 
     /// Guard signers that were already running before keyguard started.
@@ -232,17 +269,17 @@ fn check(config: &Path) -> Result<()> {
             k.path.display(),
             id.unwrap_or_else(|e| format!("{e:#}"))
         );
-        for p in &k.allow {
-            let ok = file_id(p)
-                .map(|_| "ok".to_string())
-                .unwrap_or_else(|e| format!("{e:#}"));
-            println!("  allow  {} ({ok})", p.display());
-        }
-        for p in &k.parents {
-            let ok = file_id(p)
-                .map(|_| "ok".to_string())
-                .unwrap_or_else(|e| format!("{e:#}"));
-            println!("  parent {} ({ok})", p.display());
+        for (label, list) in [("allow ", &k.allow), ("parent", &k.parents)] {
+            for p in list {
+                let state = match file_id(p) {
+                    Err(e) => format!("{e:#}"),
+                    Ok(_) => match replaceable_by(p) {
+                        Some(why) => format!("WARNING {why}"),
+                        None => "ok".to_string(),
+                    },
+                };
+                println!("  {label} {} ({state})", p.display());
+            }
         }
     }
     let btf = Btf::from_sys_fs()?;
@@ -258,7 +295,8 @@ fn check(config: &Path) -> Result<()> {
 }
 
 async fn run(config: &Path, mode_override: Option<Mode>, json: bool, rescan: u64) -> Result<()> {
-    let policy = Policy::load(config)?;
+    let mut policy = Policy::load(config)?;
+    warn_replaceable(&policy);
     let mode = mode_override.unwrap_or(policy.mode);
     check_bpf_lsm()?;
 
@@ -306,7 +344,7 @@ async fn run(config: &Path, mode_override: Option<Mode>, json: bool, rescan: u64
         MODE_AUDIT
     };
     cfg.set(CFG_MODE, mode_val, 0)?;
-    cfg.set(CFG_AGENT_TGID, std::process::id(), 0)?;
+    cfg.set(CFG_USERSPACE_TGID, std::process::id(), 0)?;
 
     // Maps are ready, go live, with the bpf hook last so our own loads raise no alerts.
     let btf = aya::Btf::from_sys_fs()?;
@@ -342,7 +380,10 @@ async fn run(config: &Path, mode_override: Option<Mode>, json: bool, rescan: u64
             .map_err(|e| anyhow::anyhow!("cannot watch the event ring buffer: {e}"))?;
     let mut tick = time::interval(Duration::from_secs(rescan.max(1)));
     let mut names = ExeNames::default();
+    names.learn(&current.programs);
     let mut alerts = AlertDedup::default();
+    let mut warned: Vec<PathBuf> = Vec::new();
+    let mut hangup = signal::unix::signal(signal::unix::SignalKind::hangup())?;
     let ctrl_c = signal::ctrl_c();
     tokio::pin!(ctrl_c);
 
@@ -362,13 +403,44 @@ async fn run(config: &Path, mode_override: Option<Mode>, json: bool, rescan: u64
                 }
                 guard.clear_ready();
             }
+            _ = hangup.recv() => {
+                // Reload re-reads the policy and trusts the programs now on disk.
+                match Policy::load(config) {
+                    Ok(p) => policy = p,
+                    Err(e) => eprintln!("reload kept the old policy, {e:#}"),
+                }
+                warn_replaceable(&policy);
+                let (fresh, problems) = resolve(&policy);
+                problems.iter().for_each(|p| warn!("{p}"));
+                maps.apply(&current, &fresh)?;
+                current = fresh;
+                names.learn(&current.programs);
+                warned.clear();
+                eprintln!("reloaded, {} key(s), {} allow rule(s)", current.keys.len(), current.allow.len());
+            }
             _ = tick.tick() => {
                 let (fresh, problems) = resolve(&policy);
-                if fresh != current {
-                    eprintln!("key files or binaries changed on disk, updating maps");
+                if fresh.keys != current.keys {
+                    eprintln!("key files changed on disk, updating the guard");
                     problems.iter().for_each(|p| warn!("{p}"));
-                    maps.apply(&current, &fresh)?;
-                    current = fresh;
+                    maps.apply_keys(&current, &fresh)?;
+                    current.keys = fresh.keys.clone();
+                }
+                // A changed program is never trusted on its own, malware could have swapped it.
+                let changed = current.changed_programs(&fresh);
+                if changed != warned {
+                    for path in &changed {
+                        if let Some(old) = current.programs.get(path).copied() {
+                            maps.revoke(&mut current, old.id);
+                        }
+                        eprintln!(
+                            "ALERT allowed program {} changed on disk and is no longer trusted. If you upgraded it, run sudo kill -HUP {} to trust the new file.",
+                            path.display(),
+                            std::process::id()
+                        );
+                    }
+                    names.learn(&fresh.programs);
+                    warned = changed;
                 }
                 maps.prune_guarded();
                 alerts.flush();
@@ -385,6 +457,39 @@ async fn run(config: &Path, mode_override: Option<Mode>, json: bool, rescan: u64
     Ok(())
 }
 
+/// Warn about allowed programs that malware running as a normal user could replace.
+fn warn_replaceable(policy: &Policy) {
+    for k in &policy.keys {
+        for p in k.allow.iter().chain(&k.parents) {
+            if let Some(why) = replaceable_by(p) {
+                warn!("allowed program {} is weak, {why}", p.display());
+            }
+        }
+    }
+}
+
+/// Why a program file could be swapped by a non root user, if it can.
+fn replaceable_by(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let real = std::fs::canonicalize(path).ok()?;
+    let mut targets = vec![real.clone()];
+    targets.extend(real.parent().map(Path::to_path_buf));
+    for t in targets {
+        let meta = std::fs::metadata(&t).ok()?;
+        if meta.uid() != 0 {
+            return Some(format!(
+                "{} is owned by uid {}, install it as root",
+                t.display(),
+                meta.uid()
+            ));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Some(format!("{} is writable by group or others", t.display()));
+        }
+    }
+    None
+}
+
 /// Turns a device and inode back into a program path for the log.
 #[derive(Default)]
 struct ExeNames {
@@ -393,6 +498,13 @@ struct ExeNames {
 }
 
 impl ExeNames {
+    /// Remember the policy's own programs so they always show by path.
+    fn learn(&mut self, programs: &StdMap<PathBuf, Stamp>) {
+        for (path, st) in programs {
+            self.cache.insert(st.id, path.display().to_string());
+        }
+    }
+
     fn name(&mut self, ev: &Event) -> String {
         if let Ok(p) = std::fs::read_link(format!("/proc/{}/exe", ev.pid)) {
             return p.display().to_string();
