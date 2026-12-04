@@ -36,6 +36,20 @@ pub struct KeySpec {
 }
 
 impl Policy {
+    /// Load a policy only if no normal user could have edited it, unless unsafe_ok is set for testing.
+    pub fn load_safe(path: &Path, unsafe_ok: bool) -> Result<Self> {
+        if let Some(why) = changeable_by_non_root(path) {
+            if !unsafe_ok {
+                bail!(
+                    "policy {} is not safe, {why}. Make the file and its folders root owned and not writable by others, or pass --unsafe-policy for testing.",
+                    path.display()
+                );
+            }
+            log::warn!("using an unsafe policy file for testing, {why}");
+        }
+        Self::load(path)
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read policy {}", path.display()))?;
@@ -93,4 +107,38 @@ pub fn file_id(path: &Path) -> Result<FileId> {
         dev: kernel_dev(meta.dev()),
         ino: meta.ino(),
     })
+}
+
+/// Why a normal user could change this file, checking the file and every folder above it.
+pub fn changeable_by_non_root(path: &Path) -> Option<String> {
+    let real = std::fs::canonicalize(path).ok()?;
+    for p in real.ancestors() {
+        let meta = std::fs::metadata(p).ok()?;
+        if meta.uid() != 0 {
+            return Some(format!("{} is owned by uid {}", p.display(), meta.uid()));
+        }
+        // A sticky folder like /tmp only lets each user rename their own files.
+        let sticky = meta.is_dir() && meta.mode() & 0o1000 != 0;
+        if meta.mode() & 0o022 != 0 && !sticky {
+            return Some(format!("{} is writable by group or others", p.display()));
+        }
+    }
+    None
+}
+
+/// Programs that run or read whatever they are told, allowing one lets any script reach the key.
+const GENERAL_TOOLS: &[&str] = &[
+    "sh", "bash", "dash", "zsh", "fish", "ksh", "busybox", "env", "sudo", "su", "doas", "python",
+    "perl", "ruby", "node", "nodejs", "bun", "deno", "php", "lua", "java", "cat", "cp", "dd",
+    "tar", "less", "more", "head", "tail", "grep", "sed", "awk", "gawk", "base64", "xxd", "od",
+    "strings", "scp", "rsync", "curl", "wget", "nc", "socat",
+];
+
+/// The general tool a path points to, if it is one.
+pub fn general_tool(path: &Path) -> Option<&'static str> {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = real.file_name()?.to_string_lossy().to_string();
+    // python3.12 and lua5.4 count as python and lua.
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    GENERAL_TOOLS.iter().copied().find(|t| *t == base)
 }

@@ -22,7 +22,7 @@ use tokio::{io::unix::AsyncFd, signal, time};
 
 use crate::{
     btf::{Btf, Offsets},
-    policy::{Mode, Policy, Stamp, file_id, stamp},
+    policy::{Mode, Policy, Stamp, changeable_by_non_root, file_id, general_tool, stamp},
 };
 
 /// Guard key files so only the programs you name can open them.
@@ -49,6 +49,9 @@ enum Cmd {
         /// Seconds between checks for replaced key files and binaries
         #[arg(long, default_value_t = 5)]
         rescan: u64,
+        /// Accept a policy file a normal user can edit, for testing only
+        #[arg(long)]
+        unsafe_policy: bool,
     },
     /// Validate a policy and show what it resolves to, without loading anything
     Check {
@@ -248,12 +251,17 @@ async fn main() -> Result<()> {
             mode,
             json,
             rescan,
-        } => run(&config, mode, json, rescan).await,
+            unsafe_policy,
+        } => run(&config, mode, json, rescan, unsafe_policy).await,
     }
 }
 
 fn check(config: &Path) -> Result<()> {
     let policy = Policy::load(config)?;
+    match changeable_by_non_root(config) {
+        Some(why) => println!("policy file: NOT SAFE, {why}"),
+        None => println!("policy file: ok"),
+    }
     println!(
         "mode: {}",
         if policy.mode == Mode::Enforce {
@@ -273,10 +281,9 @@ fn check(config: &Path) -> Result<()> {
             for p in list {
                 let state = match file_id(p) {
                     Err(e) => format!("{e:#}"),
-                    Ok(_) => match replaceable_by(p) {
-                        Some(why) => format!("WARNING {why}"),
-                        None => "ok".to_string(),
-                    },
+                    Ok(_) => {
+                        program_warning(p).map_or("ok".to_string(), |w| format!("WARNING {w}"))
+                    }
                 };
                 println!("  {label} {} ({state})", p.display());
             }
@@ -294,9 +301,16 @@ fn check(config: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn run(config: &Path, mode_override: Option<Mode>, json: bool, rescan: u64) -> Result<()> {
-    let mut policy = Policy::load(config)?;
-    warn_replaceable(&policy);
+async fn run(
+    config: &Path,
+    mode_override: Option<Mode>,
+    json: bool,
+    rescan: u64,
+    unsafe_policy: bool,
+) -> Result<()> {
+    let mut policy = Policy::load_safe(config, unsafe_policy)?;
+    let mut policy_stamp = stamp(config).ok();
+    warn_programs(&policy);
     let mode = mode_override.unwrap_or(policy.mode);
     check_bpf_lsm()?;
 
@@ -405,18 +419,26 @@ async fn run(config: &Path, mode_override: Option<Mode>, json: bool, rescan: u64
             }
             _ = hangup.recv() => {
                 // Reload re-reads the policy and trusts the programs now on disk.
-                match Policy::load(config) {
-                    Ok(p) => policy = p,
-                    Err(e) => eprintln!("reload kept the old policy, {e:#}"),
-                }
-                warn_replaceable(&policy);
+                let policy_note = match Policy::load_safe(config, unsafe_policy) {
+                    Ok(p) => {
+                        policy = p;
+                        "policy and programs"
+                    }
+                    Err(e) => {
+                        eprintln!("ALERT reload kept the old policy, {e:#}");
+                        "programs only, old policy kept"
+                    }
+                };
+                policy_stamp = stamp(config).ok();
+                warn_programs(&policy);
                 let (fresh, problems) = resolve(&policy);
                 problems.iter().for_each(|p| warn!("{p}"));
                 maps.apply(&current, &fresh)?;
                 current = fresh;
                 names.learn(&current.programs);
                 warned.clear();
-                eprintln!("reloaded, {} key(s), {} allow rule(s)", current.keys.len(), current.allow.len());
+                eprintln!(
+                    "reloaded {policy_note}, {} key(s), {} allow rule(s)", current.keys.len(), current.allow.len());
             }
             _ = tick.tick() => {
                 let (fresh, problems) = resolve(&policy);
@@ -442,6 +464,15 @@ async fn run(config: &Path, mode_override: Option<Mode>, json: bool, rescan: u64
                     names.learn(&fresh.programs);
                     warned = changed;
                 }
+                // An edited policy only applies on reload, so say so and flag it if it became unsafe.
+                let now = stamp(config).ok();
+                if now != policy_stamp {
+                    eprintln!("policy file changed on disk, run sudo kill -HUP {} to apply it", std::process::id());
+                    if let Some(why) = changeable_by_non_root(config) {
+                        eprintln!("ALERT policy file is no longer safe, {why}");
+                    }
+                    policy_stamp = now;
+                }
                 maps.prune_guarded();
                 alerts.flush();
             }
@@ -457,37 +488,26 @@ async fn run(config: &Path, mode_override: Option<Mode>, json: bool, rescan: u64
     Ok(())
 }
 
-/// Warn about allowed programs that malware running as a normal user could replace.
-fn warn_replaceable(policy: &Policy) {
+/// Print a warning for every weak allowed program in the policy.
+fn warn_programs(policy: &Policy) {
     for k in &policy.keys {
         for p in k.allow.iter().chain(&k.parents) {
-            if let Some(why) = replaceable_by(p) {
-                warn!("allowed program {} is weak, {why}", p.display());
+            if let Some(w) = program_warning(p) {
+                warn!("allowed program {} is weak, {w}", p.display());
             }
         }
     }
 }
 
-/// Why a program file could be swapped by a non root user, if it can.
-fn replaceable_by(path: &Path) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let real = std::fs::canonicalize(path).ok()?;
-    let mut targets = vec![real.clone()];
-    targets.extend(real.parent().map(Path::to_path_buf));
-    for t in targets {
-        let meta = std::fs::metadata(&t).ok()?;
-        if meta.uid() != 0 {
-            return Some(format!(
-                "{} is owned by uid {}, install it as root",
-                t.display(),
-                meta.uid()
-            ));
-        }
-        if meta.mode() & 0o022 != 0 {
-            return Some(format!("{} is writable by group or others", t.display()));
-        }
+/// Why an allowed program weakens the guard, if it does.
+fn program_warning(path: &Path) -> Option<String> {
+    if let Some(tool) = general_tool(path) {
+        return Some(format!(
+            "{tool} runs or reads whatever it is told, so any script using it can open the key"
+        ));
     }
-    None
+    changeable_by_non_root(path)
+        .map(|why| format!("{why}, a normal user could swap it, install it as root"))
 }
 
 /// Turns a device and inode back into a program path for the log.
