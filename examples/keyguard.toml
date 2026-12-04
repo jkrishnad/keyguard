@@ -1,0 +1,27 @@
+# Example keyguard policy.
+# Copy to /etc/keyguard/keyguard.toml, keep it owned by root with mode 644, and edit the paths.
+# Start with audit, check the log, then switch to enforce.
+
+mode = "audit"
+
+# ssh key, only ssh may read it
+[[key]]
+path  = "/home/deploy/.ssh/id_ed25519"
+allow = ["/usr/bin/ssh", "/usr/bin/ssh-agent", "/usr/bin/ssh-add"]
+
+# Cloud credentials, only the aws cli may read them
+[[key]]
+path  = "/home/deploy/.aws/credentials"
+allow = ["/usr/local/bin/aws"]
+
+# API token, only the service may read it and only when systemd started it
+[[key]]
+path    = "/etc/myapp/api-token"
+allow   = ["/usr/local/bin/myapp"]
+parents = ["/usr/lib/systemd/systemd"]
+
+# Wallet or signing key, only the signer may read it and only when systemd started it
+[[key]]
+path    = "/home/signer/keypair.json"
+allow   = ["/usr/local/bin/signer"]
+parents = ["/usr/lib/systemd/systemd"]
