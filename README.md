@@ -1,56 +1,82 @@
 # keyguard
 
-## Prerequisites
+**The problem.** You install a package. Its install script runs as you, opens your ssh key, your
+cloud credentials and your wallet, and sends them out. File permissions don't stop it, because
+Linux only checks **which user** opens a file, and the script is you. IronWorm and ChainDrop
+stole keys exactly this way in 2026.
 
-1. stable rust toolchains: `rustup toolchain install stable`
-1. nightly rust toolchains: `rustup toolchain install nightly --component rust-src`
-1. (if cross-compiling) rustup target: `rustup target add ${ARCH}-unknown-linux-musl`
-1. (if cross-compiling) LLVM: (e.g.) `brew install llvm` (on macOS)
-1. bpf-linker: `cargo install bpf-linker` (`--no-default-features` on macOS)
+**The fix.** keyguard also checks **which program** opens the file, inside the kernel. You list
+your secret files and the programs allowed to use them. Your ssh key opens for ssh, your API
+token for your service, your wallet for its signer. Anything else gets `Operation not permitted`,
+even when it runs as you.
 
-## Build & Run
+![How keyguard works](docs/how-it-works.svg)
 
-Use `cargo build`, `cargo check`, etc. as normal. Run your program with:
+## What it does
+
+- **Blocks other programs from opening a protected file**, hard links and root included.
+- **Blocks reading the memory or environment** of a program that holds a protected file.
+- **Stops trusting an allowed program if it changes on disk**, until you approve the new version.
+- **Refuses a policy file a normal user could edit**, and warns about weak rules such as allowing
+  `bash` or `python`.
+- **Alerts on new BPF programs and kernel modules**, the usual first step in switching it off.
+- **Logs every decision**, as text or JSON.
+
+## Usage
 
 ```shell
-cargo run --release
+make build                            # build the binary
+make check                            # validate /etc/keyguard/keyguard.toml
+make run                              # start guarding
+make audit                            # start guarding, log only
+sudo kill -HUP $(pgrep -x keyguard)   # reload after you upgrade an allowed program
 ```
 
-Cargo build scripts are used to automatically build the eBPF correctly and include it in the
-program.
+Pass `CONFIG=path` to use another policy file. The Makefile runs everything inside a
+[Lima](https://lima-vm.io) VM named `ebpf-dev` from a Mac terminal. On a Linux machine run the
+same commands directly, for example `cargo build --release` and
+`sudo target/release/keyguard run -c /etc/keyguard/keyguard.toml`.
 
-## Cross-compiling on macOS
+The policy lists each file and the programs allowed to open it. See
+[examples/keyguard.toml](examples/keyguard.toml) for more.
 
-Cross compilation should work on both Intel and Apple Silicon Macs.
+```toml
+mode = "audit"   # audit only logs, enforce blocks
 
-```shell
-cargo build --package keyguard --release \
-  --target=${ARCH}-unknown-linux-musl \
-  --config=target.${ARCH}-unknown-linux-musl.linker=\"rust-lld\"
+[[key]]
+path  = "/home/deploy/.ssh/id_ed25519"
+allow = ["/usr/bin/ssh", "/usr/bin/ssh-agent"]
+
+[[key]]
+path    = "/etc/myapp/api-token"
+allow   = ["/usr/local/bin/myapp"]
+parents = ["/usr/lib/systemd/systemd"]   # only when systemd started it
 ```
-The cross-compiled program `target/${ARCH}-unknown-linux-musl/release/keyguard` can be
-copied to a Linux server or VM and run there.
+
+Keep the policy root owned, for example `/etc/keyguard/keyguard.toml` with mode 644. Start in
+audit mode, read the log for a day, then switch to enforce.
+
+## Requirements
+
+- Linux 5.10 or newer with BPF LSM turned on. Check with `cat /sys/kernel/security/lsm`, it must
+  list `bpf`. If not, add `bpf` to the `lsm=` kernel parameter and reboot.
+- Root to run it. Building needs Rust nightly and `bpf-linker`.
+
+## Limits
+
+- **Root can still remove it.** keyguard alerts on the BPF and module loads that would usually
+  come first, but whoever controls the kernel wins.
+- **An allowed program can still be used.** If you allow a CLI that signs or sends with a key,
+  malware can run that CLI instead of stealing the key. Allow long running services and use
+  `parents`.
+- **Code injected into an allowed program** with tricks like `LD_PRELOAD` runs as that program.
+  The `parents` rule blocks most of this, a full fix is planned.
+- **Changes are caught every 5 seconds**, so a replaced file or program has a short window.
+  `--rescan` sets the interval.
+- **Guarded programs show less detail** in tools like `ps`, because those reads go through the
+  same memory check.
+- **btrfs subvolumes and some overlay setups** are not supported yet.
 
 ## License
 
-With the exception of eBPF code, keyguard is distributed under the terms
-of either the [MIT license] or the [Apache License] (version 2.0), at your
-option.
-
-Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in this crate by you, as defined in the Apache-2.0 license, shall
-be dual licensed as above, without any additional terms or conditions.
-
-### eBPF
-
-All eBPF code is distributed under either the terms of the
-[GNU General Public License, Version 2] or the [MIT license], at your
-option.
-
-Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in this project by you, as defined in the GPL-2 license, shall be
-dual licensed as above, without any additional terms or conditions.
-
-[Apache license]: LICENSE-APACHE
-[MIT license]: LICENSE-MIT
-[GNU General Public License, Version 2]: LICENSE-GPL2
+MIT or Apache 2.0. The kernel side is GPL 2.0 or MIT, which the kernel requires for BPF programs.

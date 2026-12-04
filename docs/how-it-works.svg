@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 420" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13">
+  <defs>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1f6b4e"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b3261e"/></marker>
+    <marker id="n" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5a6266"/></marker>
+  </defs>
+  <rect x="0" y="0" width="940" height="420" rx="14" fill="#ffffff"/>
+
+  <rect x="24" y="24" width="214" height="58" rx="8" fill="#f3e7d2" stroke="#8a5a12"/>
+  <text x="40" y="48" font-weight="600" fill="#16191a">keyguard.toml</text>
+  <text x="40" y="68" fill="#5a6266">which files, which programs</text>
+  <path d="M238,53 L336,53" stroke="#5a6266" stroke-width="1.6" marker-end="url(#n)"/>
+  <rect x="340" y="24" width="270" height="58" rx="8" fill="#f4f5f3" stroke="#9aa3a6"/>
+  <text x="356" y="48" font-weight="600" fill="#16191a">keyguard program</text>
+  <text x="356" y="68" fill="#5a6266">reads the policy, loads the rules</text>
+  <path d="M475,82 L475,128" stroke="#5a6266" stroke-width="1.6" marker-end="url(#n)"/>
+
+  <rect x="330" y="112" width="290" height="284" rx="10" fill="none" stroke="#9aa3a6" stroke-dasharray="5 5"/>
+  <text x="344" y="130" fill="#5a6266" font-size="12">Linux kernel</text>
+  <rect x="350" y="142" width="250" height="84" rx="8" fill="#e9ebe7" stroke="#16191a" stroke-width="1.4"/>
+  <text x="366" y="168" font-weight="600" fill="#16191a">file guard</text>
+  <text x="366" y="188" fill="#16191a">is this program allowed</text>
+  <text x="366" y="206" fill="#16191a">to open this file?</text>
+  <rect x="350" y="270" width="250" height="84" rx="8" fill="#e9ebe7" stroke="#16191a" stroke-width="1.4"/>
+  <text x="366" y="296" font-weight="600" fill="#16191a">memory guard</text>
+  <text x="366" y="316" fill="#16191a">nobody else may read the</text>
+  <text x="366" y="334" fill="#16191a">memory of a program holding it</text>
+
+  <text x="24" y="130" fill="#5a6266" font-size="12">programs running as the same user</text>
+  <rect x="24" y="148" width="200" height="58" rx="8" fill="#dcefe6" stroke="#1f6b4e"/>
+  <text x="40" y="172" font-weight="600" fill="#16191a">your app</text>
+  <text x="40" y="192" fill="#1f6b4e">on the allow list</text>
+  <rect x="24" y="262" width="200" height="58" rx="8" fill="#f7e1de" stroke="#b3261e"/>
+  <text x="40" y="286" font-weight="600" fill="#16191a">malicious package</text>
+  <text x="40" y="306" fill="#b3261e">not on the list</text>
+
+  <path d="M224,177 L346,177" stroke="#1f6b4e" stroke-width="2" marker-end="url(#g)"/>
+  <text x="262" y="168" fill="#1f6b4e" font-size="12">open</text>
+  <path d="M224,276 L346,212" stroke="#b3261e" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#r)"/>
+  <text x="288" y="222" fill="#b3261e" font-size="12">open</text>
+  <path d="M224,304 L346,304" stroke="#b3261e" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#r)"/>
+  <text x="240" y="296" fill="#b3261e" font-size="12">read memory</text>
+
+  <rect x="700" y="148" width="216" height="58" rx="8" fill="#f3e7d2" stroke="#8a5a12"/>
+  <text x="716" y="172" font-weight="600" fill="#16191a">secret file</text>
+  <text x="716" y="192" fill="#5a6266">ssh key, token, wallet</text>
+  <path d="M600,177 L696,177" stroke="#1f6b4e" stroke-width="2" marker-end="url(#g)"/>
+  <text x="630" y="168" fill="#1f6b4e" font-size="12">allowed</text>
+
+  <rect x="700" y="234" width="216" height="58" rx="8" fill="#f7e1de" stroke="#b3261e"/>
+  <text x="716" y="258" font-weight="600" fill="#b3261e">blocked</text>
+  <text x="716" y="278" fill="#16191a">Operation not permitted</text>
+  <path d="M600,212 C650,212 654,258 696,258" fill="none" stroke="#b3261e" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#r)"/>
+  <path d="M600,312 C650,312 654,272 696,270" fill="none" stroke="#b3261e" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#r)"/>
+
+  <rect x="700" y="320" width="216" height="76" rx="8" fill="#f4f5f3" stroke="#9aa3a6"/>
+  <text x="716" y="344" font-weight="600" fill="#16191a">log</text>
+  <text x="716" y="364" fill="#1f6b4e" font-family="Menlo, monospace" font-size="12">ALLOW your app</text>
+  <text x="716" y="382" fill="#b3261e" font-family="Menlo, monospace" font-size="12">DENY  cat ~/.ssh/id</text>
+  <path d="M620,372 L696,372" stroke="#5a6266" stroke-width="1.4" marker-end="url(#n)"/>
+  <text x="634" y="364" fill="#5a6266" font-size="11">events</text>
+</svg>
